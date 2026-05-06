@@ -5,7 +5,7 @@ import torch.nn as nn
 from encoder import Encoder
 from decoder import Decoder
 from vq import VectorQuantizer
-from entropy_model import SimpleEntropyModel
+from entropy_model import CNNEntropyModel
 
 
 class RDVQModel(nn.Module):
@@ -39,7 +39,11 @@ class RDVQModel(nn.Module):
             latent_dim=latent_dim,
         )
 
-        self.entropy_model = SimpleEntropyModel(num_codes=num_codes)
+        self.entropy_model = CNNEntropyModel(
+            num_codes=num_codes,
+            embedding_dim=64,
+            hidden_dim=128,
+        )
 
     def forward(self, x):
         z = self.encoder(x)
@@ -48,7 +52,8 @@ class RDVQModel(nn.Module):
 
         x_hat = self.decoder(z_q)
 
-        q = self.entropy_model(p_soft)
+        q = self.entropy_model(indices)
+        # Jer entropy model sada koristi: hard tokene da predviđa druge tokene.
 
         return {
             "x_hat": x_hat,
