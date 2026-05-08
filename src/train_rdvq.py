@@ -13,8 +13,8 @@ from losses import distortion_loss, rate_loss, estimate_bpp
 
 def train():
     data_dir = "data/images"
-    output_dir = "outputs"
-    checkpoint_dir = "checkpoints"
+    output_dir = "outputs_v3_masked"
+    checkpoint_dir = "checkpoints_v3_masked"
 
     os.makedirs(output_dir, exist_ok=True)
     os.makedirs(checkpoint_dir, exist_ok=True)

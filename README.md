@@ -1,604 +1,119 @@
-# RDVQ Project — Version 1
+# Update: Masked CNN Entropy Model
 
-## Overview
+This version improves the previous CNN entropy model by adding masked convolutions to make token prediction causal.
 
-This project is an initial research-oriented implementation inspired by the paper:
+## What changed compared to the previous CNN version?
 
-**“Differentiable Vector Quantization for Rate-Distortion Optimization of Generative Image Compression (RDVQ)”**
+In the previous version, the CNN entropy model used the full token grid as input. That means the model could use information from surrounding tokens without any restriction.
 
-The goal of the project is to understand and reproduce the core concepts behind:
+In this version, the entropy model was changed to use a custom `MaskedConv2d` layer. The mask blocks access to future spatial positions, so the model predicts each token using only already available context according to a fixed scan order.
 
-- learned image compression,
-- vector quantization (VQ),
-- latent representations,
-- entropy-aware optimization,
-- rate–distortion tradeoff,
-- differentiable soft relaxation.
-
-This current branch/version represents the **first working prototype**.
-
-It already includes:
-
-- image encoder,
-- image decoder,
-- vector quantization codebook,
-- hard token assignment,
-- soft differentiable relaxation,
-- entropy-aware loss,
-- rate–distortion optimization,
-- reconstruction pipeline,
-- checkpoint saving,
-- output reconstruction visualization.
-
-The implementation is intentionally simplified compared to the full paper in order to understand the mechanics step-by-step.
-
----
-
-# Current Architecture
-
-The current pipeline is:
+The main change is in:
 
 ```text
-Input Image
-    ↓
-Encoder
-    ↓
-Latent Features
-    ↓
-Vector Quantization (VQ)
-    ↓
-Hard Tokens + Soft Distribution
-    ↓
-Decoder
-    ↓
-Reconstructed Image
-```
-
-At the same time:
-
-```text
-Soft Distribution
-    ↓
-Entropy Model
-    ↓
-Rate Loss
-```
+src/entropy_model.py
+where the previous CNN entropy model was replaced with a masked CNN entropy model.
 
-The total training objective combines:
+The model still receives hard VQ token indices as input:
 
-```text
-Distortion Loss
-+ VQ Loss
-+ λ × Rate Loss
-```
+indices: [B, H, W]
 
----
+and still outputs a probability distribution over codebook entries:
 
-# Current Project Structure
+q: [B, H, W, K]
 
-```text
-rdvq-project/
-│
-├── data/
-│   └── images/
-│
-├── outputs/
-│
-├── checkpoints/
-│
-├── src/
-│   ├── dataset.py
-│   ├── encoder.py
-│   ├── decoder.py
-│   ├── vq.py
-│   ├── entropy_model.py
-│   ├── losses.py
-│   ├── model.py
-│   └── train_rdvq.py
-│
-├── requirements.txt
-└── .gitignore
-```
+where:
 
----
+B = batch size
+H = latent height
+W = latent width
+K = number of codebook entries
 
-# Core Concepts
+# Why was this change needed?
 
-## 1. Latent Representation
+The previous CNN entropy model was useful because it introduced local context, but it was not realistic for compression.
 
-The encoder does not store images directly as pixels.
+In real entropy coding, when decoding a token, future tokens are not available yet. Therefore, the model should not use future tokens to predict the current token.
 
-Instead, it transforms the image into a compressed hidden representation called a:
+This version makes the entropy model closer to a real autoregressive entropy model by preventing future-token information leakage.
 
-- latent representation,
-- latent feature map,
-- latent vectors.
+# What does the mask do?
 
-These latent vectors contain compressed semantic information about the image:
+The mask keeps only the valid spatial context.
 
-- edges,
-- textures,
-- lighting,
-- structures,
-- shapes.
+For a raster scan order from left to right and top to bottom, when predicting a token, the model can use tokens above it and tokens to the left, but not tokens to the right or below.
 
-Example:
+Example token grid:
 
-```text
-Image → Encoder → Latent Features
-```
+A B C
+D E F
+G H I
 
-The model learns which information is important enough to preserve.
+When predicting token E, the model can use:
 
----
+A B C D
 
-## 2. Vector Quantization (VQ)
+but should not use:
 
-Instead of storing arbitrary latent vectors, the system uses a learned dictionary called a:
+F G H I
 
-```text
-Codebook
-```
+This is the main idea behind masked autoregressive prediction.
 
-The codebook contains learned visual patterns.
+# Mask types
 
-Each codebook entry represents one learned visual concept.
+The implementation uses two mask types:
 
-Example:
+Mask A:
+does not allow the layer to see the current token itself
 
-```text
-Entry 15 → sky-like texture
-Entry 84 → edge-like structure
-Entry 302 → grass-like texture
-```
+Mask B:
+allows the layer to use the current hidden representation,
+but still blocks future spatial positions
 
-(These are not human labels; the model learns them automatically.)
+The first masked convolution uses Mask A, and the following masked convolutions use Mask B.
 
-For each latent vector, the system finds the nearest codebook entry.
+This is similar to the masking idea used in autoregressive image models such as PixelCNN.
 
-This converts continuous latent vectors into discrete tokens.
+# Why is this closer to the RDVQ paper?
 
----
+The RDVQ paper uses an autoregressive entropy model to estimate token probabilities for compression.
 
-## 3. Tokens
+This implementation is still simpler than the paper’s masked Transformer entropy model, but it follows the same main principle:
 
-After vector quantization, the image becomes a sequence/grid of discrete indices:
+predict token probabilities using only valid previous context
 
-```text
-15, 84, 302, 15, 15, 7...
-```
+So this version is a step closer to the entropy modeling strategy described in the paper.
 
-These are called:
+# Expected behavior
 
-- tokens,
-- codebook indices.
+Compared to the previous unrestricted CNN entropy model, this masked version may have a slightly harder prediction task because it cannot use future tokens.
 
-This is similar to how language models use word tokens.
+Because of that, the rate loss may not immediately drop as much as before.
 
----
+However, the result is more realistic for compression because the probability prediction now respects causal decoding constraints.
 
-## 4. Hard Assignment
+# Current status
 
-Standard VQ uses a hard nearest-neighbor selection.
+This version now includes:
 
-Example:
+VQ autoencoder
+learned codebook
+hard token assignment
+soft differentiable relaxation
+rate loss
+distortion loss
+CNN-based entropy modeling
+masked causal entropy prediction
+Remaining limitations
 
-```text
-Choose ONLY token 15.
-```
+This is still not the full RDVQ paper implementation.
 
-This creates a one-hot assignment:
+The current model still does not include:
 
-```text
-Token 15 = 100%
-All others = 0%
-```
-
-This is called a:
-
-```text
-Hard distribution
-```
-
----
-
-## 5. Soft Relaxation
-
-Hard assignment is not differentiable.
-
-To solve this, the implementation also computes a soft probability distribution over all codebook entries.
-
-Example:
-
-```text
-Token 15 = 75%
-Token 14 = 15%
-Token 16 = 10%
-```
-
-This is called:
-
-- soft relaxation,
-- soft distribution,
-- differentiable relaxation.
-
-This allows gradients to flow through the quantization process.
-
----
-
-## 6. Differentiability
-
-Neural networks learn using gradients.
-
-A function is differentiable if small changes in the input create smooth changes in the output.
-
-Hard nearest-neighbor assignment is not smooth.
-
-Soft distributions are smooth and differentiable.
-
-This is why soft relaxation is necessary.
-
----
-
-## 7. Gradients and Backpropagation
-
-The model learns using:
-
-```text
-Backpropagation
-```
-
-The loss is propagated backward through the network.
-
-The gradient tells the model:
-
-```text
-How should parameters change to reduce the error?
-```
-
-When a component is non-differentiable, gradients cannot properly flow through it.
-
-This is the main challenge of standard VQ systems.
-
----
-
-## 8. Distortion Loss
-
-Distortion loss measures reconstruction quality.
-
-Current implementation:
-
-```text
-MSE Loss
-```
-
-This measures pixel-wise difference between:
-
-- original image,
-- reconstructed image.
-
-Lower distortion means better reconstruction.
-
----
-
-## 9. Rate Loss
-
-Rate loss measures compressibility.
-
-The entropy model predicts token probabilities.
-
-If tokens are easy to predict:
-
-```text
-lower bitrate
-```
-
-If tokens are unpredictable:
-
-```text
-higher bitrate
-```
-
-The rate loss encourages the encoder to produce:
-
-- structured,
-- predictable,
-- compressible tokens.
-
----
-
-## 10. Entropy Model
-
-The entropy model estimates token probabilities.
-
-Current implementation:
-
-```text
-Simple global probability model
-```
-
-This is intentionally simplified.
-
-The current entropy model does NOT yet use:
-
-- spatial context,
-- neighboring tokens,
-- autoregressive prediction,
-- Transformer attention.
-
-Because of this, the rate term currently remains approximately constant.
-
----
-
-## 11. Cross Entropy
-
-Cross entropy measures how well the entropy model predicts the soft token distribution.
-
-If prediction is accurate:
-
-```text
-Low cross entropy
-```
-
-If prediction is poor:
-
-```text
-High cross entropy
-```
-
-This is used as the current rate loss approximation.
-
----
-
-# Current Training Behavior
-
-Observed behavior during training:
-
-- total loss decreases,
-- distortion loss decreases,
-- reconstructions improve,
-- VQ loss stabilizes,
-- entropy rate remains approximately constant.
-
-This means:
-
-```text
-Encoder + Decoder + Codebook are learning correctly.
-```
-
-However:
-
-```text
-Entropy modeling is still too weak.
-```
-
-This is expected for the first prototype.
-
----
-
-# Current Reconstruction Quality
-
-At early epochs:
-
-- reconstructions appear blurry,
-- structures are weak,
-- textures are poorly preserved.
-
-At later epochs:
-
-- global scene structure becomes recognizable,
-- lighting becomes stable,
-- large semantic regions are preserved,
-- blur is reduced.
-
-The model learns:
-
-- scene layout,
-- horizons,
-- object structure,
-- color composition,
-- large-scale textures.
-
-This demonstrates that latent representations and codebook learning are functioning correctly.
-
----
-
-# Why Reconstructions Are Blurry
-
-The current implementation only uses:
-
-```text
-MSE distortion loss
-```
-
-MSE tends to average uncertain details.
-
-This produces:
-
-- blur,
-- smoothed textures,
-- loss of fine detail.
-
-Modern perceptual compression systems usually add:
-
-- LPIPS,
-- GAN losses,
-- perceptual feature losses,
-- diffusion priors.
-
-These are not yet implemented.
-
----
-
-# Current Limitations
-
-This implementation does NOT yet include:
-
-- multi-scale latent hierarchy,
-- autoregressive Transformer entropy model,
-- masked attention,
-- LPIPS loss,
-- GAN/perceptual training,
-- entropy coding bitstream generation,
-- adaptive test-time prefix completion,
-- advanced perceptual metrics.
-
-The current system is intentionally minimal for educational and research understanding.
-
----
-
-# Important Current Observation
-
-During training:
-
-```text
-Distortion decreases
-Rate stays approximately constant
-```
-
-This means:
-
-```text
-Reconstruction learning works
-Entropy-aware compression optimization is still weak
-```
-
-This is one of the most important observations in understanding the RDVQ paper.
-
----
-
-# Next Planned Improvements
-
-## 1. Better Entropy Model
-
-Replace the current global distribution model with:
-
-- CNN entropy model,
-- autoregressive entropy prediction,
-- masked Transformer.
-
-This should allow:
-
-- lower rate,
-- lower bpp,
-- meaningful entropy optimization.
-
----
-
-## 2. Perceptual Losses
-
-Add:
-
-- LPIPS,
-- perceptual feature losses,
-- potentially GAN losses.
-
-Goal:
-
-```text
-Reduce blur
-Improve perceptual realism
-```
-
----
-
-## 3. Multi-Scale RDVQ
-
-Implement:
-
-- 16× latent scale,
-- 32× latent scale,
-- 64× latent scale.
-
-This would better match the original paper.
-
----
-
-# Running the Project
-
-## Install dependencies
-
-```bash
-pip install torch torchvision pillow matplotlib tqdm numpy
-```
-
----
-
-## Start training
-
-```bash
-python src/train_rdvq.py
-```
-
----
-
-# Current Output Files
-
-## outputs/
-
-Contains reconstruction comparisons:
-
-```text
-Top row    → original images
-Bottom row → reconstructed images
-```
-
----
-
-## checkpoints/
-
-Contains saved model weights:
-
-```text
-rdvq_epoch_5.pt
-rdvq_epoch_10.pt
-...
-```
-
----
-
-# Research Significance
-
-Even though this is a simplified implementation, the project already demonstrates:
-
-- learned image compression,
-- vector quantization,
-- differentiable soft relaxation,
-- entropy-aware training,
-- latent representation learning,
-- rate–distortion optimization.
-
-This forms the foundation for a more advanced RDVQ system.
-
----
-
-# Current Status Summary
-
-Current version successfully demonstrates:
-
-✅ Encoder/decoder training
-
-✅ Latent representation learning
-
-✅ Vector quantization
-
-✅ Learned codebook
-
-✅ Hard token assignment
-
-✅ Soft differentiable relaxation
-
-✅ Rate–distortion objective
-
-✅ Reconstruction generation
-
-✅ Checkpoint saving
-
-✅ Visual reconstruction progression across epochs
-
-Main remaining challenge:
-
-```text
-Improving entropy modeling for meaningful bitrate optimization.
-```
-
+multi-scale latent hierarchy
+masked Transformer entropy model
+dependency-aware token ordering across multiple scales
+LPIPS loss
+GAN loss
+real entropy bitstream coding
+test-time prefix transmission and completion

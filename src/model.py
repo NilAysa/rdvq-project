@@ -5,7 +5,7 @@ import torch.nn as nn
 from encoder import Encoder
 from decoder import Decoder
 from vq import VectorQuantizer
-from entropy_model import CNNEntropyModel
+from entropy_model import MaskedCNNEntropyModel
 
 
 class RDVQModel(nn.Module):
@@ -39,7 +39,7 @@ class RDVQModel(nn.Module):
             latent_dim=latent_dim,
         )
 
-        self.entropy_model = CNNEntropyModel(
+        self.entropy_model = MaskedCNNEntropyModel(
             num_codes=num_codes,
             embedding_dim=64,
             hidden_dim=128,
