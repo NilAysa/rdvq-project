@@ -31,18 +31,16 @@ class DownBlock(nn.Module):
 
 class Encoder(nn.Module):
     """
-    Multi-scale encoder.
+    Multi-scale encoder with z8, z16, z32, z64.
 
-    Za image_size=128:
-    z16: downsampling 16x -> 8x8
-    z32: downsampling 32x -> 4x4
-    z64: downsampling 64x -> 2x2
-
-    Vraćamo coarse-to-fine redoslijed:
-    [z64, z32, z16]
+    For image_size=128:
+    z8  = 16x16
+    z16 = 8x8
+    z32 = 4x4
+    z64 = 2x2
     """
 
-    def __init__(self, in_channels=3, hidden_channels=128, latent_dim=64):
+    def __init__(self, in_channels=3, hidden_channels=96, latent_dim=64):
         super().__init__()
 
         self.stem = nn.Sequential(
@@ -53,11 +51,12 @@ class Encoder(nn.Module):
 
         self.down1 = DownBlock(hidden_channels, hidden_channels)  # 128 -> 64
         self.down2 = DownBlock(hidden_channels, hidden_channels)  # 64 -> 32
-        self.down3 = DownBlock(hidden_channels, hidden_channels)  # 32 -> 16
-        self.down4 = DownBlock(hidden_channels, hidden_channels)  # 16 -> 8   = 16x
-        self.down5 = DownBlock(hidden_channels, hidden_channels)  # 8 -> 4    = 32x
-        self.down6 = DownBlock(hidden_channels, hidden_channels)  # 4 -> 2    = 64x
+        self.down3 = DownBlock(hidden_channels, hidden_channels)  # 32 -> 16 = z8
+        self.down4 = DownBlock(hidden_channels, hidden_channels)  # 16 -> 8  = z16
+        self.down5 = DownBlock(hidden_channels, hidden_channels)  # 8 -> 4   = z32
+        self.down6 = DownBlock(hidden_channels, hidden_channels)  # 4 -> 2   = z64
 
+        self.to_z8 = nn.Conv2d(hidden_channels, latent_dim, kernel_size=1)
         self.to_z16 = nn.Conv2d(hidden_channels, latent_dim, kernel_size=1)
         self.to_z32 = nn.Conv2d(hidden_channels, latent_dim, kernel_size=1)
         self.to_z64 = nn.Conv2d(hidden_channels, latent_dim, kernel_size=1)
@@ -67,14 +66,15 @@ class Encoder(nn.Module):
 
         h = self.down1(h)
         h = self.down2(h)
-        h = self.down3(h)
 
-        h16 = self.down4(h)
+        h8 = self.down3(h)
+        h16 = self.down4(h8)
         h32 = self.down5(h16)
         h64 = self.down6(h32)
 
+        z8 = self.to_z8(h8)
         z16 = self.to_z16(h16)
         z32 = self.to_z32(h32)
         z64 = self.to_z64(h64)
 
-        return [z64, z32, z16]
+        return [z64, z32, z16, z8]

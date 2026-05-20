@@ -3,8 +3,25 @@ import torch
 import torch.nn.functional as F
 
 
+def edge_loss(x, x_hat):
+    x_dx = torch.abs(x[:, :, :, 1:] - x[:, :, :, :-1])
+    x_hat_dx = torch.abs(x_hat[:, :, :, 1:] - x_hat[:, :, :, :-1])
+
+    x_dy = torch.abs(x[:, :, 1:, :] - x[:, :, :-1, :])
+    x_hat_dy = torch.abs(x_hat[:, :, 1:, :] - x_hat[:, :, :-1, :])
+
+    loss_x = F.l1_loss(x_hat_dx, x_dx)
+    loss_y = F.l1_loss(x_hat_dy, x_dy)
+
+    return loss_x + loss_y
+
+
 def distortion_loss(x, x_hat):
-    return F.mse_loss(x_hat, x)
+    mse = F.mse_loss(x_hat, x)
+    l1 = F.l1_loss(x_hat, x)
+    edge = edge_loss(x, x_hat)
+
+    return mse + 0.5 * l1 + 0.2 * edge
 
 
 def rate_loss_from_logits(p_soft_list, logits_list):

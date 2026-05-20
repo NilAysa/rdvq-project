@@ -25,11 +25,11 @@ def train():
     os.makedirs(checkpoint_dir, exist_ok=True)
 
     image_size = 128
-    batch_size = 2
-    epochs = 100
+    batch_size = 8
+    epochs = 150
     learning_rate = 2e-4
 
-    num_codes = 256
+    num_codes = 512
     latent_dim = 64
     tau = 1.0
     lambda_rate = 0.0
@@ -52,10 +52,10 @@ def train():
         latent_dim=latent_dim,
         num_codes=num_codes,
         tau=tau,
-        transformer_dim=64,
-        transformer_heads=2,
-        transformer_layers=2,
-        max_tokens=512,
+        transformer_dim=128,
+        transformer_heads=4,
+        transformer_layers=4,
+        max_tokens=1024,
     ).to(device)
 
     optimizer = torch.optim.Adam(
