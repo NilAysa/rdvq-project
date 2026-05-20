@@ -1,25 +1,32 @@
-# Python cache
+# Python
 __pycache__/
 *.pyc
 
 # Virtual environment
 .venv/
+venv/
+env/
 
-# Checkpoints
-checkpoints/
+# Checkpoints and model weights
+checkpoints*/
+*.pt
+*.pth
+*.ckpt
 
-checkpoints_v3_masked/
+# Outputs
+outputs*/
+output*/
 
-#images
+# Data images
 data/images/
-
-# Output slike
-outputs/
+images/
 
 # VSCode
 .vscode/
 
 # OS files
 .DS_Store
-Thumbs.dbimages/
+Thumbs.db
 
+# Logs
+*.log

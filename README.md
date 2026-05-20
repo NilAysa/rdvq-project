@@ -1,119 +1,69 @@
-# Update: Masked CNN Entropy Model
+# RDVQ Project - Version 4
 
-This version improves the previous CNN entropy model by adding masked convolutions to make token prediction causal.
+This is version 4 of the RDVQ research project.
 
-## What changed compared to the previous CNN version?
+The goal of this project is to gradually implement the main ideas from the paper:
 
-In the previous version, the CNN entropy model used the full token grid as input. That means the model could use information from surrounding tokens without any restriction.
+Differentiable Vector Quantization for Rate-Distortion Optimization of Generative Image Compression
 
-In this version, the entropy model was changed to use a custom `MaskedConv2d` layer. The mask blocks access to future spatial positions, so the model predicts each token using only already available context according to a fixed scan order.
+## What was added in v4
 
-The main change is in:
+In version 3, the project used a masked CNN entropy model.
 
-```text
-src/entropy_model.py
-where the previous CNN entropy model was replaced with a masked CNN entropy model.
+In version 4, the masked CNN entropy model was replaced with a Transformer entropy model.
 
-The model still receives hard VQ token indices as input:
+The Transformer is used to predict VQ indices based on previous indices. This makes the entropy model closer to the idea from the RDVQ paper, where the model learns how many bits are needed to store compressed image tokens.
 
-indices: [B, H, W]
+## Why this was added
 
-and still outputs a probability distribution over codebook entries:
+The CNN entropy model can mostly learn local relationships.
 
-q: [B, H, W, K]
+The Transformer can learn longer relationships between VQ tokens, so it is better for predicting codebook indices.
 
-where:
+This prepares the project for future versions with multi-scale latent features and better autoregressive entropy modeling.
 
-B = batch size
-H = latent height
-W = latent width
-K = number of codebook entries
+## Current v4 pipeline
 
-# Why was this change needed?
+image -> encoder -> latent features -> vector quantizer -> decoder -> reconstructed image
 
-The previous CNN entropy model was useful because it introduced local context, but it was not realistic for compression.
+The vector quantizer produces:
 
-In real entropy coding, when decoding a token, future tokens are not available yet. Therefore, the model should not use future tokens to predict the current token.
+- hard VQ indices
+- soft codebook probabilities
+- quantized latent features
 
-This version makes the entropy model closer to a real autoregressive entropy model by preventing future-token information leakage.
+The hard VQ indices are used by the Transformer entropy model.
 
-# What does the mask do?
+The soft codebook probabilities are used for the rate loss.
 
-The mask keeps only the valid spatial context.
+## Loss
 
-For a raster scan order from left to right and top to bottom, when predicting a token, the model can use tokens above it and tokens to the left, but not tokens to the right or below.
+The total loss is:
 
-Example token grid:
+total_loss = distortion_loss + vq_loss + lambda_rate * rate_loss
 
-A B C
-D E F
-G H I
+Where:
 
-When predicting token E, the model can use:
+- distortion_loss measures reconstruction error
+- vq_loss trains the vector quantizer
+- rate_loss estimates compression cost
 
-A B C D
+## How to train
 
-but should not use:
+Run:
 
-F G H I
+python src/train_rdvq.py
 
-This is the main idea behind masked autoregressive prediction.
+## What is still missing
 
-# Mask types
+This is not the full paper implementation yet.
 
-The implementation uses two mask types:
+Future versions should add:
 
-Mask A:
-does not allow the layer to see the current token itself
-
-Mask B:
-allows the layer to use the current hidden representation,
-but still blocks future spatial positions
-
-The first masked convolution uses Mask A, and the following masked convolutions use Mask B.
-
-This is similar to the masking idea used in autoregressive image models such as PixelCNN.
-
-# Why is this closer to the RDVQ paper?
-
-The RDVQ paper uses an autoregressive entropy model to estimate token probabilities for compression.
-
-This implementation is still simpler than the paper’s masked Transformer entropy model, but it follows the same main principle:
-
-predict token probabilities using only valid previous context
-
-So this version is a step closer to the entropy modeling strategy described in the paper.
-
-# Expected behavior
-
-Compared to the previous unrestricted CNN entropy model, this masked version may have a slightly harder prediction task because it cannot use future tokens.
-
-Because of that, the rate loss may not immediately drop as much as before.
-
-However, the result is more realistic for compression because the probability prediction now respects causal decoding constraints.
-
-# Current status
-
-This version now includes:
-
-VQ autoencoder
-learned codebook
-hard token assignment
-soft differentiable relaxation
-rate loss
-distortion loss
-CNN-based entropy modeling
-masked causal entropy prediction
-Remaining limitations
-
-This is still not the full RDVQ paper implementation.
-
-The current model still does not include:
-
-multi-scale latent hierarchy
-masked Transformer entropy model
-dependency-aware token ordering across multiple scales
-LPIPS loss
-GAN loss
-real entropy bitstream coding
-test-time prefix transmission and completion
+- multi-scale latent features
+- better Transformer masking
+- staged training
+- LPIPS loss
+- GAN loss
+- better evaluation metrics
+- test-time rate control
