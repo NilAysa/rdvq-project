@@ -13,15 +13,15 @@ from losses import distortion_loss, rate_loss, estimate_bpp
 
 def train():
     data_dir = "data/images"
-    output_dir = "outputs_v3_masked"
-    checkpoint_dir = "checkpoints_v3_masked"
+    output_dir = "outputs_v4_transformer"
+    checkpoint_dir = "checkpoints_v4_transformer"
 
     os.makedirs(output_dir, exist_ok=True)
     os.makedirs(checkpoint_dir, exist_ok=True)
 
     image_size = 128
     batch_size = 8
-    epochs = 50
+    epochs = 150
     learning_rate = 2e-4
 
     num_codes = 512

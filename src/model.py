@@ -1,11 +1,9 @@
-# Spajanje encoder, VQ, decoder i entropy model
-
 import torch.nn as nn
 
 from encoder import Encoder
 from decoder import Decoder
 from vq import VectorQuantizer
-from entropy_model import MaskedCNNEntropyModel
+from entropy_model import TransformerEntropyModel
 
 
 class RDVQModel(nn.Module):
@@ -39,10 +37,14 @@ class RDVQModel(nn.Module):
             latent_dim=latent_dim,
         )
 
-        self.entropy_model = MaskedCNNEntropyModel(
+        self.entropy_model = TransformerEntropyModel(
             num_codes=num_codes,
-            embedding_dim=64,
-            hidden_dim=128,
+            embed_dim=128,
+            num_heads=4,
+            num_layers=4,
+            mlp_dim=256,
+            max_tokens=1024,
+            dropout=0.1,
         )
 
     def forward(self, x):
@@ -53,7 +55,6 @@ class RDVQModel(nn.Module):
         x_hat = self.decoder(z_q)
 
         q = self.entropy_model(indices)
-        # Jer entropy model sada koristi: hard tokene da predviđa druge tokene.
 
         return {
             "x_hat": x_hat,
