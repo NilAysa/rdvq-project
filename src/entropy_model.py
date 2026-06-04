@@ -4,61 +4,53 @@ import torch.nn as nn
 
 class TransformerEntropyModel(nn.Module):
     """
-    Multi-scale autoregressive entropy model.
+    Masked autoregressive entropy model za multi-scale VQ indekse.
 
-    Prima hard VQ indekse iz više skala:
-    [indices64, indices32, indices16]
+    Ulaz:
+        indices_list = [z64_indices, z32_indices, z16_indices]
 
-    Redoslijed je coarse-to-fine:
-    prvo 64x skala, zatim 32x, zatim 16x.
+    Izlaz:
+        logits_list, istog oblika po skalama:
+            [B,H,W,K]
     """
 
     def __init__(
         self,
-        num_codes=512,
-        embed_dim=128,
-        num_heads=4,
-        num_layers=4,
-        mlp_dim=256,
-        max_tokens=1024,
+        num_codes=4096,
+        embed_dim=256,
+        num_heads=8,
+        num_layers=6,
+        mlp_dim=1024,
+        max_tokens=4096,
         dropout=0.1,
     ):
         super().__init__()
 
         self.num_codes = num_codes
-        self.embed_dim = embed_dim
         self.max_tokens = max_tokens
 
+        # dodatni BOS token
         self.bos_token_id = num_codes
 
         self.token_embedding = nn.Embedding(num_codes + 1, embed_dim)
         self.position_embedding = nn.Embedding(max_tokens, embed_dim)
 
-        encoder_layer = nn.TransformerEncoderLayer(
+        layer = nn.TransformerEncoderLayer(
             d_model=embed_dim,
             nhead=num_heads,
             dim_feedforward=mlp_dim,
             dropout=dropout,
             batch_first=True,
             activation="gelu",
+            norm_first=True,
         )
 
         self.transformer = nn.TransformerEncoder(
-            encoder_layer,
+            layer,
             num_layers=num_layers,
         )
 
         self.output_proj = nn.Linear(embed_dim, num_codes)
-
-    def make_causal_mask(self, length, device):
-        mask = torch.triu(
-            torch.ones(length, length, device=device),
-            diagonal=1,
-        )
-
-        mask = mask.masked_fill(mask == 1, float("-inf"))
-
-        return mask
 
     def flatten_indices(self, indices_list):
         flats = []
@@ -66,30 +58,50 @@ class TransformerEntropyModel(nn.Module):
 
         for indices in indices_list:
             B, H, W = indices.shape
-
             flats.append(indices.reshape(B, H * W))
             shapes.append((H, W))
 
-        sequence = torch.cat(flats, dim=1)
+        return torch.cat(flats, dim=1), shapes
 
-        return sequence, shapes
+    @staticmethod
+    def make_scale_offsets(shapes, device):
+        """
+        Trenutno je redoslijed:
+            svi z64 tokeni,
+            zatim svi z32 tokeni,
+            zatim svi z16 tokeni.
+
+        Ovo je coarse-to-fine ordering.
+        """
+
+        order = []
+        offset = 0
+
+        for H, W in shapes:
+            n = H * W
+            order.append(torch.arange(offset, offset + n, device=device))
+            offset += n
+
+        return torch.cat(order, dim=0)
+
+    @staticmethod
+    def causal_mask(length, device):
+        mask = torch.triu(
+            torch.ones(length, length, device=device),
+            diagonal=1,
+        )
+
+        return mask.masked_fill(mask == 1, float("-inf"))
 
     def split_logits(self, logits_sequence, shapes):
         logits_list = []
         start = 0
+        B = logits_sequence.shape[0]
 
         for H, W in shapes:
             length = H * W
-
             part = logits_sequence[:, start:start + length, :]
-            part = part.reshape(
-                logits_sequence.shape[0],
-                H,
-                W,
-                self.num_codes,
-            )
-
-            logits_list.append(part)
+            logits_list.append(part.reshape(B, H, W, self.num_codes))
             start += length
 
         return logits_list
@@ -101,9 +113,16 @@ class TransformerEntropyModel(nn.Module):
 
         if L > self.max_tokens:
             raise ValueError(
-                f"Broj tokena je {L}, ali max_tokens je {self.max_tokens}. "
-                f"Povećaj max_tokens u TransformerEntropyModel."
+                f"Broj tokena je {L}, a max_tokens={self.max_tokens}. "
+                f"Povećaj max_tokens ili smanji image_size."
             )
+
+        order = self.make_scale_offsets(
+            shapes,
+            target_tokens.device,
+        )
+
+        target_reordered = target_tokens[:, order]
 
         bos = torch.full(
             (B, 1),
@@ -113,25 +132,27 @@ class TransformerEntropyModel(nn.Module):
         )
 
         input_tokens = torch.cat(
-            [bos, target_tokens[:, :-1]],
+            [bos, target_reordered[:, :-1]],
             dim=1,
         )
 
-        positions = torch.arange(L, device=target_tokens.device).unsqueeze(0)
-        positions = positions.expand(B, L)
+        positions = torch.arange(
+            L,
+            device=target_tokens.device,
+        ).unsqueeze(0).expand(B, L)
 
         x = self.token_embedding(input_tokens)
         x = x + self.position_embedding(positions)
 
-        causal_mask = self.make_causal_mask(L, target_tokens.device)
+        mask = self.causal_mask(L, target_tokens.device)
 
-        x = self.transformer(
-            x,
-            mask=causal_mask,
-        )
+        x = self.transformer(x, mask=mask)
 
-        logits_sequence = self.output_proj(x)
+        logits_reordered = self.output_proj(x)
 
-        logits_list = self.split_logits(logits_sequence, shapes)
+        inv_order = torch.empty_like(order)
+        inv_order[order] = torch.arange(L, device=target_tokens.device)
 
-        return logits_list
+        logits_sequence = logits_reordered[:, inv_order, :]
+
+        return self.split_logits(logits_sequence, shapes)

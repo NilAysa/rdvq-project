@@ -10,26 +10,44 @@ def edge_loss(x, x_hat):
     x_dy = torch.abs(x[:, :, 1:, :] - x[:, :, :-1, :])
     x_hat_dy = torch.abs(x_hat[:, :, 1:, :] - x_hat[:, :, :-1, :])
 
-    loss_x = F.l1_loss(x_hat_dx, x_dx)
-    loss_y = F.l1_loss(x_hat_dy, x_dy)
-
-    return loss_x + loss_y
+    return F.l1_loss(x_hat_dx, x_dx) + F.l1_loss(x_hat_dy, x_dy)
 
 
-def distortion_loss(x, x_hat):
+def distortion_loss(
+    x,
+    x_hat,
+    lpips_fn=None,
+    lambda_l1=0.5,
+    lambda_edge=0.1,
+    lambda_lpips=0.0,
+):
     mse = F.mse_loss(x_hat, x)
     l1 = F.l1_loss(x_hat, x)
     edge = edge_loss(x, x_hat)
 
-    return mse + 0.5 * l1 + 0.2 * edge
+    total = mse + lambda_l1 * l1 + lambda_edge * edge
+
+    lp = torch.tensor(0.0, device=x.device)
+
+    if lpips_fn is not None and lambda_lpips > 0:
+        # LPIPS očekuje slike u rasponu [-1, 1]
+        lp = lpips_fn(x_hat * 2 - 1, x * 2 - 1).mean()
+        total = total + lambda_lpips * lp
+
+    return total, {
+        "mse": mse.detach(),
+        "l1": l1.detach(),
+        "edge": edge.detach(),
+        "lpips": lp.detach(),
+    }
 
 
 def rate_loss_from_logits(p_soft_list, logits_list):
     """
-    Stabilan rate loss u bitovima po tokenu.
+    CE(p_soft, q_psi) u bits/token.
 
-    p_soft_list: lista [B, H, W, K]
-    logits_list: lista [B, H, W, K]
+    Ova verzija detachuje p_soft.
+    Koristi se za entropy stage, kada treniramo samo entropy model.
     """
 
     total_ce = 0.0
@@ -38,19 +56,47 @@ def rate_loss_from_logits(p_soft_list, logits_list):
     for p_soft, logits in zip(p_soft_list, logits_list):
         log_probs = F.log_softmax(logits, dim=-1)
 
-        ce_bits = -torch.sum(p_soft * log_probs, dim=-1) / math.log(2.0)
+        ce_bits = -torch.sum(
+            p_soft.detach() * log_probs,
+            dim=-1,
+        ) / math.log(2.0)
 
         total_ce = total_ce + ce_bits.sum()
-        total_tokens = total_tokens + ce_bits.numel()
+        total_tokens += ce_bits.numel()
+
+    return total_ce / total_tokens
+
+
+def rate_loss_from_logits_joint(p_soft_list, logits_list):
+    """
+    CE(p_soft, q_psi) u bits/token.
+
+    Ova verzija NE detachuje p_soft.
+    Koristi se u RD stage-u.
+
+    Ovo je glavna RDVQ stvar:
+        rate loss -> p_soft -> distances -> encoder output.
+    """
+
+    total_ce = 0.0
+    total_tokens = 0
+
+    for p_soft, logits in zip(p_soft_list, logits_list):
+        log_probs = F.log_softmax(logits, dim=-1)
+
+        ce_bits = -torch.sum(
+            p_soft * log_probs,
+            dim=-1,
+        ) / math.log(2.0)
+
+        total_ce = total_ce + ce_bits.sum()
+        total_tokens += ce_bits.numel()
 
     return total_ce / total_tokens
 
 
 def estimate_bpp(rate_bits_per_token, total_tokens, image_h, image_w):
-    total_bits = rate_bits_per_token * total_tokens
-    total_pixels = image_h * image_w
-
-    return total_bits / total_pixels
+    return (rate_bits_per_token * total_tokens) / (image_h * image_w)
 
 
 def psnr_from_mse(mse):
@@ -63,25 +109,33 @@ def psnr_from_mse(mse):
 def codebook_usage(indices_list, num_codes):
     with torch.no_grad():
         all_indices = torch.cat(
-            [indices.reshape(-1) for indices in indices_list],
+            [idx.reshape(-1) for idx in indices_list],
             dim=0,
         )
 
-        used = torch.unique(all_indices).numel()
-
-        return used / num_codes
+        return torch.unique(all_indices).numel() / num_codes
 
 
 def codebook_perplexity(indices_list, num_codes):
     with torch.no_grad():
         all_indices = torch.cat(
-            [indices.reshape(-1) for indices in indices_list],
+            [idx.reshape(-1) for idx in indices_list],
             dim=0,
         )
 
-        counts = torch.bincount(all_indices, minlength=num_codes).float()
+        counts = torch.bincount(
+            all_indices,
+            minlength=num_codes,
+        ).float()
+
         probs = counts / counts.sum().clamp_min(1.0)
 
-        entropy = -(probs * torch.log(probs.clamp_min(1e-10))).sum()
+        entropy = -(
+            probs * torch.log(probs.clamp_min(1e-10))
+        ).sum()
 
         return torch.exp(entropy).item()
+
+
+def total_tokens_from_psoft(p_soft_list):
+    return sum(p.shape[1] * p.shape[2] for p in p_soft_list)

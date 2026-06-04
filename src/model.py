@@ -11,21 +11,21 @@ class RDVQModel(nn.Module):
     def __init__(
         self,
         image_channels=3,
-        hidden_channels=128,
-        latent_dim=64,
-        num_codes=512,
+        base_channels=64,
+        latent_dim=32,
+        num_codes=4096,
         beta=0.25,
-        tau=1.0,
-        transformer_dim=128,
-        transformer_heads=4,
-        transformer_layers=4,
-        max_tokens=1024,
+        tau=0.1,
+        transformer_dim=256,
+        transformer_heads=8,
+        transformer_layers=6,
+        max_tokens=4096,
     ):
         super().__init__()
 
         self.encoder = Encoder(
             in_channels=image_channels,
-            hidden_channels=hidden_channels,
+            base_channels=base_channels,
             latent_dim=latent_dim,
         )
 
@@ -38,7 +38,7 @@ class RDVQModel(nn.Module):
 
         self.decoder = Decoder(
             out_channels=image_channels,
-            hidden_channels=hidden_channels,
+            base_channels=base_channels,
             latent_dim=latent_dim,
         )
 
@@ -47,10 +47,28 @@ class RDVQModel(nn.Module):
             embed_dim=transformer_dim,
             num_heads=transformer_heads,
             num_layers=transformer_layers,
-            mlp_dim=transformer_dim * 2,
+            mlp_dim=transformer_dim * 4,
             max_tokens=max_tokens,
             dropout=0.1,
         )
+
+    def freeze_tokenizer(self):
+        for module in [self.encoder, self.vq, self.decoder]:
+            for p in module.parameters():
+                p.requires_grad_(False)
+
+    def unfreeze_tokenizer(self):
+        for module in [self.encoder, self.vq, self.decoder]:
+            for p in module.parameters():
+                p.requires_grad_(True)
+
+    def freeze_entropy_model(self):
+        for p in self.entropy_model.parameters():
+            p.requires_grad_(False)
+
+    def unfreeze_entropy_model(self):
+        for p in self.entropy_model.parameters():
+            p.requires_grad_(True)
 
     def forward(self, x):
         z_list = self.encoder(x)
@@ -72,8 +90,6 @@ class RDVQModel(nn.Module):
 
         logits_list = self.entropy_model(indices_list)
 
-        vq_loss_total = torch.stack(vq_losses).mean()
-
         return {
             "x_hat": x_hat,
             "z_list": z_list,
@@ -81,5 +97,5 @@ class RDVQModel(nn.Module):
             "indices_list": indices_list,
             "p_soft_list": p_soft_list,
             "logits_list": logits_list,
-            "vq_loss": vq_loss_total,
+            "vq_loss": torch.stack(vq_losses).mean(),
         }
